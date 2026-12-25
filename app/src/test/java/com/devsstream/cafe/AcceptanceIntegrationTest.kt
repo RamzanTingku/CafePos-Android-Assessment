@@ -4,6 +4,23 @@ import android.content.Context
 import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
 import androidx.work.WorkerParameters
+import com.devsstream.cafe.catalog.data.CatalogFactory
+import com.devsstream.cafe.core.data.remote.InMemoryFakeApi
+import com.devsstream.cafe.order.data.ServerTimeStore
+import com.devsstream.cafe.order.data.local.CafeDatabase
+import com.devsstream.cafe.order.data.repository.OrderRepositoryImpl
+import com.devsstream.cafe.order.domain.model.CafeOrder
+import com.devsstream.cafe.order.domain.model.OrderLine
+import com.devsstream.cafe.order.domain.model.PaymentMethod
+import com.devsstream.cafe.order.domain.model.PaymentPart
+import com.devsstream.cafe.order.domain.repository.OrderRepository
+import com.devsstream.cafe.order.domain.usecase.businessDate
+import com.devsstream.cafe.order.domain.usecase.priceOrder
+import com.devsstream.cafe.payment.data.LegacyCardPayment
+import com.devsstream.cafe.payment.domain.usecase.RecoverCardOrdersUseCase
+import com.devsstream.cafe.sales.data.SalesRepositoryImpl
+import com.devsstream.cafe.sales.domain.repository.SalesRepository
+import com.devsstream.cafe.sync.data.SyncWorker
 import com.devsstream.terminal.LegacyCardTerminal
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.test.runTest
@@ -28,7 +45,9 @@ class AcceptanceIntegrationTest {
     private lateinit var db: CafeDatabase
     private lateinit var terminal: LegacyCardTerminal
     private lateinit var api: InMemoryFakeApi
-    private lateinit var repo: PosRepository
+    private lateinit var repo: OrderRepository
+    private lateinit var salesRepository: SalesRepository
+    private lateinit var recoverCardOrders: RecoverCardOrdersUseCase
 
     @Before
     fun setUp() {
@@ -36,7 +55,9 @@ class AcceptanceIntegrationTest {
         db = Room.inMemoryDatabaseBuilder(context, CafeDatabase::class.java).build()
         terminal = LegacyCardTerminal()
         api = InMemoryFakeApi(NoFailureRandom)
-        repo = PosRepository(db, api, terminal)
+        repo = OrderRepositoryImpl(db, ServerTimeStore(context, api))
+        salesRepository = SalesRepositoryImpl(db)
+        recoverCardOrders = RecoverCardOrdersUseCase(repo, LegacyCardPayment(terminal))
     }
 
     @After
@@ -73,7 +94,7 @@ class AcceptanceIntegrationTest {
             val result = priceOrder(tc06Lines(), catalog, "DEVS10", serverTime)
 
             assertEquals(109_400L, result.payablePoisha)
-            assertEquals("20261120", repo.businessDate(serverTime))
+            assertEquals("20261120", businessDate(serverTime))
         } finally {
             TimeZone.setDefault(originalZone)
         }
@@ -116,8 +137,8 @@ class AcceptanceIntegrationTest {
     fun tc17_roomSummaryMatchesAppendixB() = runTest {
         repo.seedNovember20()
 
-        val summary = db.dao().summary("20261120").first()
-        val topItem = db.dao().topItem("20261120").first()
+        val summary = salesRepository.observeSummary("20261120").first()
+        val topItem = salesRepository.observeTopItem("20261120").first()
         assertEquals(465_900L, summary.payablePoisha)
         assertEquals(6, summary.orderCount)
         assertEquals(232_500L, summary.cashPoisha)
@@ -144,7 +165,7 @@ class AcceptanceIntegrationTest {
             lines,
             catalog,
             null,
-            listOf(PaymentEntity(orderClientId = "", method = "CARD", amountPoisha = payable)),
+            listOf(PaymentPart(PaymentMethod.CARD, payable)),
             serverTime
         )
         val ref = requireNotNull(prepared.cardRef)
@@ -153,8 +174,8 @@ class AcceptanceIntegrationTest {
             override fun onDeclined(reason: String) = Unit
         })
 
-        repo.recoverInterruptedCardOrders()
-        repo.recoverInterruptedCardOrders()
+        recoverCardOrders()
+        recoverCardOrders()
 
         assertEquals("PENDING", db.dao().order(prepared.clientId)?.status)
         assertEquals(1, terminal.attempts(ref))
@@ -162,7 +183,7 @@ class AcceptanceIntegrationTest {
         assertEquals("AUTH-RECOVERED", db.dao().payments(prepared.clientId).single().authCode)
     }
 
-    private suspend fun createCashOrder(): OrderEntity {
+    private suspend fun createCashOrder(): CafeOrder {
         val serverTime = time(2026, 11, 20, 12, 0)
         val catalog = CatalogFactory.create(serverTime)
         val lines = listOf(OrderLine("americano", 1, "regular"))
@@ -171,7 +192,7 @@ class AcceptanceIntegrationTest {
             lines,
             catalog,
             null,
-            listOf(PaymentEntity(orderClientId = "", method = "CASH", amountPoisha = payable)),
+            listOf(PaymentPart(PaymentMethod.CASH, payable)),
             serverTime
         )
     }
@@ -191,6 +212,7 @@ class AcceptanceIntegrationTest {
             timeInMillis
         }
 
+    @Suppress("PARAMETER_NAME_CHANGED_ON_OVERRIDE")
     private object NoFailureRandom : Random() {
         override fun nextBits(bitCount: Int): Int = 0
         override fun nextInt(bound: Int): Int = bound - 1

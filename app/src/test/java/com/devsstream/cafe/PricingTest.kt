@@ -1,5 +1,11 @@
 package com.devsstream.cafe
 
+import com.devsstream.cafe.catalog.data.CatalogFactory
+import com.devsstream.cafe.catalog.domain.model.Selection
+import com.devsstream.cafe.catalog.domain.usecase.validate
+import com.devsstream.cafe.order.domain.model.OrderLine
+import com.devsstream.cafe.order.domain.usecase.priceOrder
+
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test

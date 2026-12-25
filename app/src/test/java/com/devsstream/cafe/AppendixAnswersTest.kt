@@ -1,5 +1,9 @@
 package com.devsstream.cafe
 
+import com.devsstream.cafe.catalog.data.CatalogFactory
+import com.devsstream.cafe.order.domain.model.OrderLine
+import com.devsstream.cafe.order.domain.usecase.priceOrder
+
 import org.junit.Assert.assertEquals
 import org.junit.Test
 import java.util.Calendar
